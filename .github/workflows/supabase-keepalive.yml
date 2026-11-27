@@ -1,30 +1,38 @@
 # Empêche la mise en veille du projet Supabase de Rewind.
 #
-# POURQUOI : sur le plan gratuit, Supabase met un projet en pause après environ
-# 7 jours de faible activité. Ce n'est pas une question de volume — l'app est à
-# 2,6 % de la limite de base de données — mais d'inactivité. Une app endormie
-# ne répond plus, sans prévenir personne.
+# POURQUOI : sur le plan gratuit, Supabase met en pause les projets qui
+# montrent « une faible activité sur une période de 7 jours ». Ce n'est pas une
+# question de volume de données — l'app est à 2,6 % de la limite — mais
+# d'activité. Une app endormie ne répond plus, sans prévenir personne.
 #
 # POURQUOI ICI : ce dépôt est public, donc GitHub Actions y est gratuit et
-# illimité. Faire ce réveil depuis une tâche Claude coûterait des tokens à
-# chaque exécution, pour lancer une seule requête HTTP.
+# illimité. Le faire depuis une tâche Claude coûterait des tokens à chaque
+# exécution, pour lancer quelques requêtes HTTP.
 #
-# FRÉQUENCE : une fois par jour. Le seuil de Supabase est à 7 jours, donc une
-# exécution tous les 3 jours suffirait en théorie — mais GitHub retarde, voire
-# saute, des exécutions planifiées quand ses serveurs sont chargés. Comme
-# chaque exécution est gratuite, mieux vaut une marge large : il faudrait
-# 7 ratés d'affilée pour que le projet s'endorme.
+# ⚠️ DOSAGE — leçon du 27/11/2026 :
+# La première version ne faisait QU'UNE requête par jour. Elle a tourné neuf
+# jours sans un seul échec, et Supabase a quand même envoyé son avis de mise en
+# pause. La documentation dit « typiquement QUELQUES requêtes par jour »
+# (*a few user requests to the database each day*) : une seule est sous le
+# seuil.
+# D'où cette version : 4 passages par jour, 5 requêtes chacun, sur des tables
+# différentes — soit ~20 requêtes réparties dans la journée, ce qui ressemble à
+# du vrai trafic plutôt qu'à un battement unique.
+#
+# ⚠️ Le seuil exact n'est PAS documenté. Cette approche reste un pari. Le seul
+# remède garanti est le plan Pro, qui interdit toute mise en pause.
 #
 # ⚠️ GitHub désactive les workflows planifiés d'un dépôt resté 60 jours sans
-# aucun commit, et prévient le propriétaire par mail. Si ce dépôt devient
-# dormant, vérifier que ce workflow est toujours actif.
+# commit, et prévient par mail. Si ce dépôt devient dormant, le revérifier.
 
 name: Réveil Supabase
 
 on:
   schedule:
-    - cron: "17 6 * * *" # tous les jours à 6 h 17 UTC
-  workflow_dispatch: # et déclenchable à la main depuis l'onglet Actions
+    # Quatre fois par jour, à des minutes décalées pour ne pas tomber sur les
+    # heures rondes où GitHub est le plus chargé (et saute des exécutions).
+    - cron: "17 2,8,14,20 * * *"
+  workflow_dispatch:
 
 jobs:
   ping:
@@ -40,24 +48,30 @@ jobs:
             exit 1
           fi
 
-          # Une vraie requête de lecture, la plus légère possible : on demande
-          # le NOMBRE de profils sans ramener une seule ligne. C'est ce qui
-          # compte comme activité côté Supabase.
-          code=$(curl -s -o /tmp/reponse.txt -w "%{http_code}" \
-            -H "apikey: $KEY" \
-            -H "Authorization: Bearer $KEY" \
-            -H "Prefer: count=exact" \
-            -H "Range: 0-0" \
-            "$URL/rest/v1/profiles?select=id")
+          # Plusieurs tables, pour que ce soit de vraies lectures variées et non
+          # la même requête répétée. `Range: 0-0` ne ramène qu'une ligne au plus.
+          tables="profiles events event_media friendships official_events"
+          echecs=0
 
-          echo "Réponse HTTP : $code"
+          for t in $tables; do
+            code=$(curl -s -o /tmp/r.txt -w "%{http_code}" \
+              -H "apikey: $KEY" -H "Authorization: Bearer $KEY" \
+              -H "Range: 0-0" \
+              "$URL/rest/v1/$t?select=id")
 
-          # 200 et 206 sont tous deux normaux (206 = réponse partielle, c'est
-          # ce que renvoie l'en-tête Range).
-          if [ "$code" != "200" ] && [ "$code" != "206" ]; then
-            echo "::error::Le projet Supabase n'a pas répondu correctement (HTTP $code)."
-            cat /tmp/reponse.txt
+            if [ "$code" = "200" ] || [ "$code" = "206" ]; then
+              echo "  $t : OK ($code)"
+            else
+              echo "  $t : ÉCHEC ($code)"
+              cat /tmp/r.txt
+              echecs=$((echecs + 1))
+            fi
+            sleep 2
+          done
+
+          if [ "$echecs" -gt 0 ]; then
+            echo "::error::$echecs requête(s) en échec — le projet est peut-être en pause."
             exit 1
           fi
 
-          echo "Projet réveillé."
+          echo "Projet réveillé ($(echo $tables | wc -w) requêtes)."
